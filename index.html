@@ -1,0 +1,109 @@
+<title>gpt-realtime demo</title>
+<style>
+  :root { --bg:#0e1116; --fg:#e6e8eb; --dim:#8b949e; --accent:#4ade80; --bad:#f87171; }
+  body { background:var(--bg); color:var(--fg); font:15px/1.5 -apple-system,system-ui,sans-serif;
+         max-width:640px; margin:40px auto; padding:0 16px; }
+  h1 { font-size:20px; }
+  button { font:inherit; padding:10px 22px; border-radius:10px; border:1px solid #2d333b;
+           background:#1c2128; color:var(--fg); cursor:pointer; }
+  button.live { border-color:var(--accent); color:var(--accent); }
+  #status { color:var(--dim); margin:12px 0; }
+  #status.err { color:var(--bad); }
+  #log { background:#161b22; border:1px solid #2d333b; border-radius:10px; padding:12px;
+         height:320px; overflow-y:auto; font-family:ui-monospace,monospace; font-size:12px;
+         white-space:pre-wrap; }
+  .u { color:#79c0ff; } .a { color:var(--accent); } .t { color:#d2a8ff; } .e { color:var(--dim); }
+</style>
+
+<h1>🎙️ gpt-realtime demo</h1>
+<p style="color:var(--dim)">Talk. Pause mid-thought ("ummm…") — semantic VAD waits.
+Interrupt it mid-answer — it stops. Ask it to flip a coin — tool call.</p>
+<button id="btn">Start</button>
+<div id="status">idle</div>
+<div id="log"></div>
+
+<script>
+const btn = document.getElementById('btn');
+const statusEl = document.getElementById('status');
+const logEl = document.getElementById('log');
+let pc = null, dc = null, mic = null;
+
+function log(cls, text) {
+  const d = document.createElement('div');
+  d.className = cls;
+  d.textContent = text;
+  logEl.appendChild(d);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function setStatus(t, err) { statusEl.textContent = t; statusEl.className = err ? 'err' : ''; }
+
+async function start() {
+  setStatus('minting session…');
+  const tok = await fetch('/token', { method: 'POST' }).then(r => r.json());
+  const secret = tok?.value || tok?.client_secret?.value;
+  if (!secret) { setStatus('token error: ' + JSON.stringify(tok).slice(0, 300), true); return; }
+
+  setStatus('mic…');
+  mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+  pc = new RTCPeerConnection();
+  const audioEl = new Audio();
+  audioEl.autoplay = true;
+  pc.ontrack = e => { audioEl.srcObject = e.streams[0]; };
+  pc.addTrack(mic.getTracks()[0], mic);
+
+  dc = pc.createDataChannel('oai-events');
+  dc.onmessage = e => handleEvent(JSON.parse(e.data));
+
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  setStatus('connecting…');
+  const resp = await fetch('https://api.openai.com/v1/realtime/calls', {
+    method: 'POST',
+    body: offer.sdp,
+    headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/sdp' },
+  });
+  if (!resp.ok) { setStatus('SDP exchange failed: ' + resp.status + ' ' + (await resp.text()).slice(0, 300), true); stop(); return; }
+  await pc.setRemoteDescription({ type: 'answer', sdp: await resp.text() });
+
+  setStatus('🟢 live — talk to it');
+  btn.textContent = 'Stop';
+  btn.className = 'live';
+}
+
+function handleEvent(ev) {
+  switch (ev.type) {
+    case 'conversation.item.input_audio_transcription.completed':
+      log('u', 'you: ' + ev.transcript); break;
+    case 'response.output_audio_transcript.done':
+      log('a', 'ai:  ' + ev.transcript); break;
+    case 'response.function_call_arguments.done': {
+      log('t', 'tool call: ' + ev.name + '(' + ev.arguments + ')');
+      const output = ev.name === 'flip_coin'
+        ? JSON.stringify({ result: Math.random() < 0.5 ? 'heads' : 'tails' })
+        : JSON.stringify({ error: 'unknown tool' });
+      dc.send(JSON.stringify({ type: 'conversation.item.create', item: {
+        type: 'function_call_output', call_id: ev.call_id, output } }));
+      dc.send(JSON.stringify({ type: 'response.create' }));
+      log('t', 'tool result: ' + output);
+      break;
+    }
+    case 'input_audio_buffer.speech_started': setStatus('🟢 live — listening…'); break;
+    case 'response.created': setStatus('🟢 live — thinking/speaking…'); break;
+    case 'response.done': setStatus('🟢 live — talk to it'); break;
+    case 'error': log('e', 'error: ' + JSON.stringify(ev.error)); break;
+  }
+}
+
+function stop() {
+  if (mic) mic.getTracks().forEach(t => t.stop());
+  if (dc) dc.close();
+  if (pc) pc.close();
+  pc = dc = mic = null;
+  btn.textContent = 'Start';
+  btn.className = '';
+  setStatus('idle');
+}
+
+btn.onclick = () => (pc ? stop() : start().catch(e => { setStatus(String(e), true); stop(); }));
+</script>
