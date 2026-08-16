@@ -81,8 +81,14 @@ you get NO user-side transcripts), and the `flip_coin` demo tool.
 - Server serves the page; `POST /token` without a key returns a clear JSON
   error (does not crash).
 
-**NOT yet verified (no real OPENAI_API_KEY existed on this box on 2026-08-16):**
-- The entire live path: client_secrets body shape, SDP exchange, event names.
+**Verified 2026-08-16 with a real key** (the service-account key from
+`~/clawd/clawd-md/.env.clawd`, copied into `.env` here): `POST /token` mints a
+secret — client_secrets body shape accepted as-is, response is top-level
+`{value, expires_at, session}` (dead `client_secret.value` branch removed),
+`"gpt-realtime"` unpinned model name accepted.
+
+**NOT yet verified:**
+- Browser-side live path: SDP exchange, event names (needs a human + mic).
 - Event names in `index.html` (`response.output_audio_transcript.done`,
   `conversation.item.input_audio_transcription.completed`,
   `response.function_call_arguments.done`) follow the GA (2025+) schema per

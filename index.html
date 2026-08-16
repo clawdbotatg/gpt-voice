@@ -40,7 +40,7 @@ function setStatus(t, err) { statusEl.textContent = t; statusEl.className = err 
 async function start() {
   setStatus('minting session…');
   const tok = await fetch('/token', { method: 'POST' }).then(r => r.json());
-  const secret = tok?.value || tok?.client_secret?.value;
+  const secret = tok?.value; // observed 2026-08-16: client_secrets returns top-level {value, expires_at, session}
   if (!secret) { setStatus('token error: ' + JSON.stringify(tok).slice(0, 300), true); return; }
 
   setStatus('mic…');
