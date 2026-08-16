@@ -59,6 +59,42 @@ TOOL_DEFS = {
     },
 }
 
+_SPEAK_CACHE = {}  # voice -> mp3 bytes (previews are identical per voice, so mint once)
+
+
+def tts_preview(voice):
+    """Short sample clip so picking a voice in the dashboard is audible.
+    Uses the TTS endpoint (all 7 realtime voices verified present on it,
+    2026-08-16) — close enough for a preview, though realtime prosody differs."""
+    if voice not in VOICES:
+        return 400, {"error": "unknown voice"}, "application/json"
+    if voice in _SPEAK_CACHE:
+        return 200, _SPEAK_CACHE[voice], "audio/mpeg"
+    key = os.environ.get("OPENAI_API_KEY", "")
+    if not key or key == "XXX":
+        return 500, {"error": "OPENAI_API_KEY missing"}, "application/json"
+    body = json.dumps({
+        "model": "gpt-4o-mini-tts",
+        "voice": voice,
+        "input": f"Hey there! I'm {voice}. This is what I sound like.",
+        "response_format": "mp3",
+    }).encode()
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/audio/speech",
+        data=body,
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            audio = r.read()
+        _SPEAK_CACHE[voice] = audio
+        return 200, audio, "audio/mpeg"
+    except urllib.error.HTTPError as e:
+        return e.code, {"error": e.read().decode()[:500]}, "application/json"
+    except Exception as e:
+        return 502, {"error": str(e)}, "application/json"
+
+
 DEFAULT_INSTRUCTIONS = (
     "You are a friendly, concise voice assistant for a demo. "
     "Keep answers short and conversational."
@@ -141,6 +177,14 @@ class Handler(BaseHTTPRequestHandler):
                 cfg = {}
             code, data = mint_client_secret(cfg if isinstance(cfg, dict) else {})
             self._send(code, data)
+        elif self.path == "/speak":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                voice = json.loads(self.rfile.read(n)).get("voice", "")
+            except Exception:
+                voice = ""
+            code, data, ctype = tts_preview(voice)
+            self._send(code, data, ctype)
         else:
             self._send(404, {"error": "not found"})
 

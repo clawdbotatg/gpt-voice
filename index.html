@@ -158,6 +158,20 @@ $('preset').addEventListener('change', e => {
 });
 restoreControls();
 
+// voice preview: picking a voice plays a short TTS sample of it
+const previewEl = new Audio();
+$('voice').addEventListener('change', async e => {
+  try {
+    previewEl.pause();
+    const r = await fetch('/speak', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voice: e.target.value }) });
+    if (!r.ok) { log('e', 'voice preview failed: ' + (await r.text()).slice(0, 200)); return; }
+    previewEl.src = URL.createObjectURL(await r.blob());
+    previewEl.play();
+  } catch (err) { log('e', 'voice preview failed: ' + err); }
+});
+
 // ---- tool implementations (defs live server-side in serve.py) -------------
 const TOOL_IMPLS = {
   flip_coin: async () => ({ result: Math.random() < 0.5 ? 'heads' : 'tails' }),
