@@ -112,8 +112,16 @@ That's normal, not a design problem.
   this project; clawd-research now holds a pointer stub. Don't resurrect the
   old copy.
 - **Mic requires a secure context:** `127.0.0.1` counts as secure — fine. A
-  LAN IP (`http://192.168.x.x`) does NOT; `getUserMedia` will throw. To demo
-  from a phone you need HTTPS or a tunnel.
+  LAN IP (`http://192.168.x.x`) does NOT; `getUserMedia` will throw. Solved
+  2026-08-16: `serve.py` now also serves **HTTPS on 0.0.0.0:8443**
+  (`DEMO_TLS_PORT`) with a self-signed cert auto-generated into `.cert/`
+  (gitignored, SAN includes the current LAN IP, regenerated when the IP
+  changes). Accept the browser's cert warning once per device; the accepted
+  cert counts as a secure context, so the mic works from phones/other boxes.
+- **Port 8123 may be contested:** another project runs `python -m http.server
+  8123 --directory site` on the IPv6 wildcard on this box. They coexist (we
+  bind IPv4 127.0.0.1), but if a curl answers with the wrong content, check
+  `lsof -nP -iTCP:8123 -sTCP:LISTEN`.
 
 ## 6. Sensible next steps (in rough order)
 

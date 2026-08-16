@@ -8,13 +8,19 @@ Run:  python3 serve.py   (reads OPENAI_API_KEY from ./.env or the environment)
 """
 import json
 import os
+import socket
+import ssl
+import subprocess
+import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).parent
 PORT = int(os.environ.get("DEMO_PORT", "8123"))
+TLS_PORT = int(os.environ.get("DEMO_TLS_PORT", "8443"))
 MODEL = os.environ.get("REALTIME_MODEL", "gpt-realtime")
+CERT_DIR = HERE / ".cert"  # gitignored
 
 
 def load_env():
@@ -94,7 +100,53 @@ class Handler(BaseHTTPRequestHandler):
         print("%s %s" % (self.address_string(), fmt % args))
 
 
+def lan_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return ""
+
+
+def ensure_cert(ip):
+    """Self-signed cert so getUserMedia works over the LAN (http on a LAN IP
+    is not a secure context — the browser refuses the mic). Regenerated if the
+    LAN IP is no longer in the SAN list."""
+    cert, key = CERT_DIR / "cert.pem", CERT_DIR / "key.pem"
+    san = f"subjectAltName=DNS:localhost,IP:127.0.0.1" + (f",IP:{ip}" if ip else "")
+    stamp = CERT_DIR / "san.txt"
+    if not (cert.exists() and key.exists() and stamp.exists() and stamp.read_text() == san):
+        CERT_DIR.mkdir(exist_ok=True)
+        subprocess.run([
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", str(key), "-out", str(cert), "-days", "365",
+            "-subj", "/CN=gpt-voice-demo", "-addext", san,
+        ], check=True, capture_output=True)
+        stamp.write_text(san)
+    return cert, key
+
+
 if __name__ == "__main__":
     load_env()
+    ip = lan_ip()
+    threading.Thread(
+        target=ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever,
+        daemon=True,
+    ).start()
     print(f"http://127.0.0.1:{PORT}  (model: {MODEL})")
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    try:
+        cert, key = ensure_cert(ip)
+        tls_srv = ThreadingHTTPServer(("0.0.0.0", TLS_PORT), Handler)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        tls_srv.socket = ctx.wrap_socket(tls_srv.socket, server_side=True)
+        if ip:
+            print(f"https://{ip}:{TLS_PORT}  (LAN — accept the self-signed cert warning)")
+        print(f"https://127.0.0.1:{TLS_PORT}")
+        tls_srv.serve_forever()
+    except FileNotFoundError:
+        print("openssl not found — LAN HTTPS disabled, http://127.0.0.1 only")
+        threading.Event().wait()
