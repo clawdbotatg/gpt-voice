@@ -33,31 +33,74 @@ def load_env():
                 os.environ.setdefault(k.strip(), v.strip().strip('"'))
 
 
-def mint_client_secret():
+# Allowlists — the browser picks from these; anything else falls back to a default.
+MODELS = ["gpt-realtime", "gpt-realtime-mini", "gpt-realtime-2.1"]
+VOICES = ["marin", "cedar", "alloy", "echo", "sage", "shimmer", "verse"]
+EAGERNESS = ["low", "medium", "high", "auto"]
+VAD_TYPES = ["semantic_vad", "server_vad"]
+
+# Tool *definitions* live here (they go into the session config); the
+# implementations live client-side in index.html's TOOL_IMPLS.
+TOOL_DEFS = {
+    "flip_coin": {
+        "type": "function", "name": "flip_coin",
+        "description": "Flip a coin and return heads or tails.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    "get_time": {
+        "type": "function", "name": "get_time",
+        "description": "Get the user's current local date and time.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    "eth_price": {
+        "type": "function", "name": "eth_price",
+        "description": "Get the current price of Ethereum (ETH) in US dollars.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+DEFAULT_INSTRUCTIONS = (
+    "You are a friendly, concise voice assistant for a demo. "
+    "Keep answers short and conversational."
+)
+
+
+def _pick(val, allowed, default):
+    return val if val in allowed else default
+
+
+def mint_client_secret(cfg):
     key = os.environ.get("OPENAI_API_KEY", "")
     if not key or key == "XXX":
         return 500, {"error": "OPENAI_API_KEY missing — copy .env.example to .env and fill it in"}
+    model = _pick(cfg.get("model"), MODELS, MODEL)
+    voice = _pick(cfg.get("voice"), VOICES, "marin")
+    vad = _pick(cfg.get("vad"), VAD_TYPES, "semantic_vad")
+    turn_detection = {"type": vad}
+    if vad == "semantic_vad":
+        turn_detection["eagerness"] = _pick(cfg.get("eagerness"), EAGERNESS, "auto")
+    instructions = str(cfg.get("instructions") or DEFAULT_INSTRUCTIONS)[:4000]
+    tools = [TOOL_DEFS[t] for t in cfg.get("tools", ["flip_coin"]) if t in TOOL_DEFS]
+    output = {"voice": voice}
+    try:
+        speed = float(cfg.get("speed", 1.0))
+        if 0.25 <= speed <= 1.5 and speed != 1.0:
+            output["speed"] = speed
+    except (TypeError, ValueError):
+        pass
     body = json.dumps({
         "session": {
             "type": "realtime",
-            "model": MODEL,
-            "instructions": (
-                "You are a friendly, concise voice assistant for a demo. "
-                "Keep answers short and conversational."
-            ),
+            "model": model,
+            "instructions": instructions,
             "audio": {
                 "input": {
-                    "turn_detection": {"type": "semantic_vad", "eagerness": "auto"},
+                    "turn_detection": turn_detection,
                     "transcription": {"model": "gpt-4o-mini-transcribe"},
                 },
-                "output": {"voice": "marin"},
+                "output": output,
             },
-            "tools": [{
-                "type": "function",
-                "name": "flip_coin",
-                "description": "Flip a coin and return heads or tails.",
-                "parameters": {"type": "object", "properties": {}},
-            }],
+            "tools": tools,
         }
     }).encode()
     req = urllib.request.Request(
@@ -91,7 +134,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path == "/token":
-            code, data = mint_client_secret()
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                cfg = json.loads(self.rfile.read(n)) if n else {}
+            except Exception:
+                cfg = {}
+            code, data = mint_client_secret(cfg if isinstance(cfg, dict) else {})
             self._send(code, data)
         else:
             self._send(404, {"error": "not found"})
